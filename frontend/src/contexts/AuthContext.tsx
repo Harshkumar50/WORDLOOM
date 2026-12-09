@@ -25,24 +25,24 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Check if user is already authenticated on app load
+    const handleSessionExpired = () => setUser(null);
+    window.addEventListener('wordloom:session-expired', handleSessionExpired);
+
     const initializeAuth = async () => {
       try {
-        const isAuthenticated = apiService.isAuthenticated();
-        if (isAuthenticated) {
-          const savedUser = apiService.getUser();
-          if (savedUser) {
-            setUser(savedUser);
-          }
-        }
+        setUser(await apiService.restoreSession());
       } catch (error) {
         console.error('Failed to initialize auth:', error);
+        setUser(null);
       } finally {
         setIsLoading(false);
       }
     };
 
     initializeAuth();
+    return () => {
+      window.removeEventListener('wordloom:session-expired', handleSessionExpired);
+    };
   }, []);
 
   const login = async (credentials: LoginCredentials) => {

@@ -1,6 +1,7 @@
 const Blog = require('../models/Blog');
 const BlogAnalytics = require('../models/BlogAnalytics');
 const BlogLike = require('../models/BlogLike');
+const Bookmark = require('../models/Bookmark');
 const File = require('../models/File');
 
 // Publish a file as a blog post
@@ -409,16 +410,35 @@ const getAllPublicBlogs = async (req, res) => {
 const updateBlog = async (req, res) => {
   try {
     const { id } = req.params;
-    const updates = req.body;
-    
-    const blog = await Blog.findOneAndUpdate(
-      { _id: id, userId: req.user._id },
-      updates,
-      { new: true }
-    );
+    const updates = req.body || {};
+    const allowedFields = [
+      'title',
+      'content',
+      'excerpt',
+      'tags',
+      'status',
+      'slug',
+      'metaTitle',
+      'metaDescription',
+      'featuredImage'
+    ];
+
+    const blog = await Blog.findOne({ _id: id, userId: req.user._id });
     
     if (!blog) {
       return res.status(404).json({ error: 'Blog not found' });
+    }
+
+    const previousStatus = blog.status;
+    for (const field of allowedFields) {
+      if (Object.prototype.hasOwnProperty.call(updates, field)) {
+        blog[field] = updates[field];
+      }
+    }
+
+    await blog.save();
+    if (previousStatus === 'published' && blog.status !== 'published') {
+      await Bookmark.deleteMany({ blogId: blog._id });
     }
     
     res.json(blog);
@@ -439,8 +459,11 @@ const deleteBlog = async (req, res) => {
       return res.status(404).json({ error: 'Blog not found' });
     }
     
-    // Delete associated analytics
-    await BlogAnalytics.deleteMany({ blogId: id });
+    await Promise.all([
+      BlogAnalytics.deleteMany({ blogId: id }),
+      BlogLike.deleteMany({ blogId: id }),
+      Bookmark.deleteMany({ blogId: id })
+    ]);
     
     res.json({ message: 'Blog deleted successfully' });
   } catch (error) {
@@ -550,6 +573,8 @@ const getDashboardAnalytics = async (req, res) => {
       recentBlogs,
       blogCount: blogs.length,
       publishedCount: blogs.filter(b => b.status === 'published').length,
+      draftCount: blogs.filter(b => b.status === 'draft').length,
+      bookmarkCount: await Bookmark.countDocuments({ userId: req.user._id }),
       period: {
         days: days,
         startDate: startDate,
@@ -568,7 +593,7 @@ const trackInteraction = async (req, res) => {
     const { id } = req.params;
     const { type } = req.body; // 'like', 'share', 'view'
     
-    const blog = await Blog.findById(id);
+    const blog = await Blog.findOne({ _id: id, status: 'published' });
     if (!blog) {
       return res.status(404).json({ error: 'Blog not found' });
     }

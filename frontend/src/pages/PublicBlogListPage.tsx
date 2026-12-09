@@ -54,18 +54,25 @@ export const PublicBlogListPage: React.FC = () => {
     try {
       setLoading(true);
       setError(null);
-      
-      // Load different sections of blogs
+
       const [featuredResponse, recentResponse] = await Promise.all([
-        apiService.getAllPublicBlogs({ page: 1, limit: 3 }), // Featured blogs
-        apiService.getAllPublicBlogs({ page: 1, limit: 6 }), // Recent blogs
+        apiService.getAllPublicBlogs({ page: 1, limit: 3 }),
+        apiService.getAllPublicBlogs({ page: 1, limit: 6 }),
       ]);
-      
-      setFeaturedBlogs(featuredResponse.blogs.slice(0, 3));
-      setRecentBlogs(recentResponse.blogs);
+
+      const featured = featuredResponse?.blogs ?? [];
+      const recent = recentResponse?.blogs ?? [];
+
+      setFeaturedBlogs(featured.slice(0, 3));
+      setRecentBlogs(recent);
+      if (featured.length === 0 && recent.length === 0) {
+        setError(null);
+      }
     } catch (error) {
       console.error('Failed to load home page data:', error);
-      setError('Failed to load content');
+      setFeaturedBlogs([]);
+      setRecentBlogs([]);
+      setError('Unable to load blog content right now. Please try again in a moment.');
     } finally {
       setLoading(false);
     }
@@ -795,6 +802,42 @@ export const PublicBlogListPage: React.FC = () => {
     );
   }
 
+  const hasContent = featuredBlogs.length > 0 || recentBlogs.length > 0;
+
+  if (!error && !hasContent) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-50 to-indigo-50">
+        <Navbar onLogout={handleLogout} />
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-24 pt-32">
+          <div className="text-center bg-white rounded-3xl shadow-xl border border-slate-200 p-12">
+            <div className="bg-gradient-to-r from-indigo-500 to-purple-500 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-8">
+              <BookOpen className="w-10 h-10 text-white" />
+            </div>
+            <h2 className="text-3xl font-bold text-slate-900 mb-4">No stories published yet</h2>
+            <p className="text-lg text-slate-600 mb-8">
+              The publishing pipeline is ready, but there are no public posts to display yet.
+            </p>
+            <div className="flex flex-col sm:flex-row justify-center gap-4">
+              <Button
+                onClick={loadHomePageData}
+                className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white px-8 py-4 rounded-2xl text-lg font-medium transition-all duration-300 transform hover:scale-105"
+              >
+                Refresh
+              </Button>
+              <Button
+                onClick={() => navigate('/register')}
+                variant="secondary"
+                className="px-8 py-4 rounded-2xl text-lg font-medium"
+              >
+                Become an author
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Enhanced Error State
   if (error) {
     return (
@@ -806,7 +849,7 @@ export const PublicBlogListPage: React.FC = () => {
               <div className="bg-gradient-to-r from-red-500 to-pink-500 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-8">
                 <FileText className="w-10 h-10 text-white" />
               </div>
-              <h2 className="text-3xl font-bold text-gray-900 mb-4">Oops! Something went wrong</h2>
+              <h2 className="text-3xl font-bold text-gray-900 mb-4">Unable to load content</h2>
               <p className="text-gray-600 mb-8 text-lg">{error}</p>
               <Button 
                 onClick={loadHomePageData}

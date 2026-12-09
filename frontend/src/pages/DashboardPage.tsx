@@ -6,7 +6,8 @@ import {
   Heart, 
   Share2, 
   FileText, 
-  Activity
+  Activity,
+  Bookmark
 } from 'lucide-react';
 import { Navbar } from '../components/UI/Navbar';
 import { Button } from '../components/UI/Button';
@@ -32,6 +33,8 @@ interface DashboardStats {
   };
   blogCount: number;
   publishedCount: number;
+  draftCount: number;
+  bookmarkCount: number;
   topBlogs: Blog[];
   recentBlogs: Blog[];
   analytics: Array<{
@@ -156,29 +159,36 @@ export const DashboardPage: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           {/* Header */}
           <div className="mb-8">
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-3xl font-bold text-gray-900">Dashboard</h1>
-                <p className="text-gray-600 mt-1">Monitor your blog performance and analytics</p>
-              </div>
-              <div className="flex items-center space-x-3">
-                <select
-                  value={period}
-                  onChange={(e) => setPeriod(Number(e.target.value))}
-                  className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value={7}>Last 7 days</option>
-                  <option value={30}>Last 30 days</option>
-                  <option value={90}>Last 90 days</option>
-                </select>
-                <Button onClick={() => navigate('/dashboard/editor')} className="bg-blue-600 hover:bg-blue-700">
-                  <FileText className="w-4 h-4 mr-2" />
-                  New Post
-                </Button>
-                <Button onClick={() => navigate('/blog')} variant="secondary">
-                  <BarChart3 className="w-4 h-4 mr-2" />
-                  Search Blogs
-                </Button>
+            <div className="bg-gradient-to-r from-slate-900 via-indigo-900 to-purple-900 rounded-3xl p-8 text-white shadow-xl">
+              <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <div className="inline-flex items-center rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-indigo-100 border border-white/10 mb-4">
+                    <Activity className="w-3.5 h-3.5 mr-2" />
+                    Writer analytics
+                  </div>
+                  <h1 className="text-3xl font-bold tracking-tight">Dashboard</h1>
+                  <p className="mt-2 text-indigo-100">Monitor your blog performance, publishing momentum, and audience growth.</p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch gap-3">
+                  <select
+                    value={period}
+                    onChange={(e) => setPeriod(Number(e.target.value))}
+                    className="rounded-xl border border-white/15 bg-white/10 text-white placeholder:text-indigo-100 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                  >
+                    <option value={7} className="text-slate-900">Last 7 days</option>
+                    <option value={30} className="text-slate-900">Last 30 days</option>
+                    <option value={90} className="text-slate-900">Last 90 days</option>
+                  </select>
+                  <Button onClick={() => navigate('/dashboard/editor')} className="bg-white text-slate-900 hover:bg-slate-100 shadow-lg">
+                    <FileText className="w-4 h-4 mr-2" />
+                    New Post
+                  </Button>
+                  <Button onClick={() => navigate('/blog')} variant="secondary" className="bg-white/10 border-white/10 text-white hover:bg-white/20">
+                    <BarChart3 className="w-4 h-4 mr-2" />
+                    Search Blogs
+                  </Button>
+                </div>
               </div>
             </div>
           </div>
@@ -227,7 +237,13 @@ export const DashboardPage: React.FC = () => {
                 <div className="flex justify-between">
                   <span className="text-gray-600">Drafts</span>
                   <span className="font-semibold text-yellow-600">
-                    {(stats?.blogCount || 0) - (stats?.publishedCount || 0)}
+                    {stats?.draftCount || 0}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-600">Bookmarked posts</span>
+                  <span className="font-semibold text-indigo-600">
+                    {stats?.bookmarkCount || 0}
                   </span>
                 </div>
               </div>
@@ -285,7 +301,7 @@ export const DashboardPage: React.FC = () => {
           {/* Quick Actions */}
           <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
             <h3 className="text-lg font-semibold text-gray-900 mb-4">Quick Actions</h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <Button 
                 onClick={() => navigate('/dashboard/editor')}
                 className="w-full bg-blue-600 hover:bg-blue-700"
@@ -308,6 +324,14 @@ export const DashboardPage: React.FC = () => {
               >
                 <FileText className="w-4 h-4 mr-2" />
                 Editor
+              </Button>
+              <Button
+                onClick={() => navigate('/dashboard/bookmarks')}
+                variant="secondary"
+                className="w-full"
+              >
+                <Bookmark className="w-4 h-4 mr-2" />
+                Bookmarks
               </Button>
             </div>
           </div>

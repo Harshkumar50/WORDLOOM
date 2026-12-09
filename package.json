@@ -7,6 +7,7 @@
     "start": "concurrently \"npm start --prefix backend\" \"npm start --prefix frontend\"",
     "install-deps": "npm install && npm install --prefix backend && npm install --prefix frontend",
     "build": "npm run build --prefix frontend",
+    "test": "npm run test --prefix backend",
     "backend": "npm run dev --prefix backend",
     "frontend": "npm run dev --prefix frontend"
   },
@@ -23,4 +24,4 @@
   "devDependencies": {
     "concurrently": "^8.2.2"
   }
-} 
+}

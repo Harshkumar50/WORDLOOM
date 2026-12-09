@@ -45,6 +45,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onLogout }) => {
     { to: '/dashboard', label: 'Dashboard', protected: true },
     { to: '/dashboard/editor', label: 'Editor', protected: true },
     { to: '/dashboard/blogs', label: 'My Blogs', protected: true },
+    { to: '/dashboard/bookmarks', label: 'Bookmarks', protected: true },
+    { to: '/admin', label: 'Admin', protected: true, admin: true },
   ];
 
   // Check if link is active
@@ -75,6 +77,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onLogout }) => {
           <div className="hidden md:flex items-center space-x-1">
             {navLinks.map((link) => {
               if (link.protected && !user) return null;
+              if ('admin' in link && link.admin && user?.role !== 'ADMIN') return null;
               
               return (
                 <Link
@@ -225,6 +228,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onLogout }) => {
             <div className="space-y-1">
               {navLinks.map((link) => {
                 if (link.protected && !user) return null;
+                if ('admin' in link && link.admin && user?.role !== 'ADMIN') return null;
                 
                 return (
                   <Link
