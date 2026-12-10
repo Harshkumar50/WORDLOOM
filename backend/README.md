@@ -12,10 +12,15 @@ npm install
 2. Create a `.env` file with the following variables:
 ```
 PORT=5000
-MONGODB_URI=mongodb://localhost:27017/markdown-editor
-JWT_SECRET=your-jwt-secret-key-here
+MONGODB_URI=mongodb://127.0.0.1:27017/wordloom
+JWT_ACCESS_SECRET=replace-with-at-least-32-random-bytes
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+AUTH_COOKIE_SAME_SITE=lax
 NODE_ENV=development
 ```
+
+Use `127.0.0.1` instead of localhost in local MongoDB connections and avoid localhost-based production API fallbacks in the frontend.
+In production, set `ALLOWED_ORIGINS` to the exact HTTPS frontend origins and configure `TRUST_PROXY` only when deployed behind a trusted proxy.
 
 3. Make sure MongoDB is running on your system
 
@@ -30,15 +35,14 @@ npm start
 
 ## Authentication System
 
-This backend uses a dual-token authentication system:
-- **Access Token**: Short-lived (15 minutes) - used for API requests
-- **Refresh Token**: Long-lived (7 days) - used to generate new access tokens
+Access tokens are signed with `JWT_ACCESS_SECRET`, expire after 15 minutes, and are held in frontend memory. Refresh tokens are opaque, stored only as hashes in MongoDB, and sent in an HttpOnly cookie.
 
 ### How it works:
-1. Login/Register returns both access and refresh tokens
+1. Login/Register returns an access token and user profile; the refresh token is set as an HttpOnly cookie
 2. Use access token for API requests in `Authorization: Bearer <token>` header
-3. When access token expires, use refresh token to get a new access token
-4. Refresh tokens are stored securely in the database
+3. When the access token expires, the frontend submits the refresh cookie and rotates it
+4. Refresh sessions expire after 7 days of inactivity or 30 days absolute; reuse of a recently rotated token revokes that session
+5. Authentication POST requests require an allowed `Origin` and the `X-CSRF-Protection: 1` header
 
 ## API Endpoints
 
@@ -60,18 +64,9 @@ This backend uses a dual-token authentication system:
   ```
   
 - `POST /api/auth/refresh` - Get new access token
-  ```json
-  {
-    "refreshToken": "your-refresh-token"
-  }
-  ```
+  - Requires the refresh cookie; rotates it and returns a new access token and user profile
   
-- `POST /api/auth/logout` - Logout (requires auth)
-  ```json
-  {
-    "refreshToken": "your-refresh-token"
-  }
-  ```
+- `POST /api/auth/logout` - Revoke the current refresh session and clear its cookie
   
 - `POST /api/auth/logout-all` - Logout from all devices (requires auth)
 
@@ -83,16 +78,30 @@ This backend uses a dual-token authentication system:
 - `PUT /api/files/folder/:id` - Update a folder
 - `DELETE /api/files/:id` - Delete a file or folder
 
+### Bookmarks (requires authentication)
+- `GET /api/bookmarks` - List the current user's saved published posts
+- `GET /api/bookmarks/status/:blogId` - Check the current user's saved status
+- `POST /api/bookmarks/:blogId` - Save a published post (idempotent)
+- `DELETE /api/bookmarks/:blogId` - Remove a saved post
+
+### Reports and administration
+- `POST /api/reports/:blogId` - Submit a report for a published post (requires authentication)
+- `GET /api/admin/dashboard` - Admin-only platform statistics
+- `GET /api/admin/users` and `PATCH /api/admin/users/:id/{role,status}` - Admin-only account management
+- `GET /api/admin/blogs` and `PATCH /api/admin/blogs/:id/status` - Admin-only moderation
+- `GET /api/admin/reports` and `PATCH /api/admin/reports/:id` - Admin-only report review
+- `GET /api/admin/activity` - Admin-only activity history
+
 ### Response Formats
 
 **Login/Register Success:**
 ```json
 {
   "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "user": {
-    "id": "user_id",
-    "email": "user@example.com"
+    "_id": "user_id",
+    "email": "user@example.com",
+    "role": "USER"
   }
 }
 ```
@@ -100,7 +109,12 @@ This backend uses a dual-token authentication system:
 **Refresh Success:**
 ```json
 {
-  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "user": {
+    "_id": "user_id",
+    "email": "user@example.com",
+    "role": "USER"
+  }
 }
 ```
 
@@ -112,43 +126,46 @@ This backend uses a dual-token authentication system:
 }
 ```
 
-## Frontend Integration
-
-When integrating with your frontend:
-
-1. Store both tokens securely (localStorage/sessionStorage)
-2. Use access token for API requests
-3. Implement automatic token refresh when you receive `TOKEN_EXPIRED` error
-4. Clear tokens on logout
-
-Example token refresh logic:
-```javascript
-const refreshAccessToken = async () => {
-  const refreshToken = localStorage.getItem('refreshToken');
-  const response = await fetch('/api/auth/refresh', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken })
-  });
-  
-  if (response.ok) {
-    const { accessToken } = await response.json();
-    localStorage.setItem('accessToken', accessToken);
-    return accessToken;
-  } else {
-    // Redirect to login
-    localStorage.clear();
-    window.location.href = '/login';
-  }
-};
-```
-
 ## Features
 
 - JWT authentication with access/refresh tokens
+- HttpOnly refresh cookies with rotation and revocation
+- Login/register rate limiting and origin checks for cookie-backed requests
 - Secure password hashing with bcrypt
 - Nested file/folder structure
 - User-specific data isolation
 - Recursive folder deletion
 - Automatic token cleanup (refresh tokens expire after 7 days)
-- Multi-device logout support 
+- Multi-device logout support
+- Admin-only user and blog management
+- Moderation reports and activity history
+
+## Roles and Admin Provisioning
+
+New accounts receive the `USER` role. Registration does not accept a role, and role assignment is not available through a public API.
+
+Before enabling admin management on an existing database, run the additive backfill (it sets missing roles to `USER` and missing account status to active):
+
+```powershell
+$env:MONGODB_URI = "your-database-uri"
+npm run backfill-user-access-fields
+```
+
+The backfill is additive and does not remove or overwrite existing role/status values.
+
+To grant admin access, first create the account through the normal registration flow, then run this operator-controlled command with an explicit database URI:
+
+```powershell
+$env:MONGODB_URI = "your-database-uri"
+npm run promote-admin -- admin@example.com
+```
+
+The command only promotes an existing account. Keep database credentials restricted to trusted operators.
+
+Legacy refresh JWTs previously stored in user documents are no longer accepted. After deployment, users must sign in again. To remove the obsolete raw refresh-token fields from MongoDB, run this explicit, operator-controlled cleanup with the intended database URI; it does not delete user accounts or content:
+
+```powershell
+$env:MONGODB_URI = "your-database-uri"
+$env:CONFIRM_LEGACY_TOKEN_REVOCATION = "true"
+npm run revoke-legacy-refresh-tokens
+```

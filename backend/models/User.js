@@ -8,21 +8,21 @@ const userSchema = new mongoose.Schema({
     unique: true,
     lowercase: true
   },
+  role: {
+    type: String,
+    enum: ['USER', 'ADMIN'],
+    default: 'USER',
+    required: true
+  },
+  isActive: {
+    type: Boolean,
+    default: true,
+    required: true
+  },
   password: {
     type: String,
     required: true
-  },
-  refreshTokens: [{
-    token: {
-      type: String,
-      required: true
-    },
-    createdAt: {
-      type: Date,
-      default: Date.now,
-      expires: 604800 // 7 days in seconds
-    }
-  }]
+  }
 }, {
   timestamps: true
 });

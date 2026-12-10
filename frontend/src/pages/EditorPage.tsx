@@ -7,7 +7,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useFileSystem } from '../hooks/useFileSystem';
 import { useDebounceAsyncCallback } from '../hooks/useDebounce';
 import { Button, Navbar } from '../components/UI';
-import { Send, Eye, Heart, Share2, BarChart3, Calendar } from 'lucide-react';
+import { Send, Eye, Heart, Share2, BarChart3, Calendar, Clock3 } from 'lucide-react';
 import { apiService } from '../services/api';
 import type { FileType, FolderType, BlogType } from '../types';
 
@@ -32,9 +32,12 @@ export const EditorPage = () => {
     metaTitle: '',
     metaDescription: ''
   });
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [blogAnalytics, setBlogAnalytics] = useState<BlogAnalytics | null>(null);
   const [blogData, setBlogData] = useState<BlogType | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'saving' | 'saved'>('saved');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const {
     folders,
     files,
@@ -63,9 +66,13 @@ export const EditorPage = () => {
     }
   }, [searchParams, files]);
 
+  useEffect(() => {
+    setSaveStatus('saved');
+    setLastSavedAt(null);
+  }, [currentFile?._id]);
+
   // Load blog analytics for current file
   useEffect(() => {
-    // Clear previous blog data immediately when switching files
     setBlogAnalytics(null);
     setBlogData(null);
     
@@ -94,9 +101,19 @@ export const EditorPage = () => {
     }
   };
 
+  const currentWordCount = currentFile?.content ? currentFile.content.trim().split(/\s+/).filter(Boolean).length : 0;
+  const estimatedReadTime = Math.max(1, Math.ceil(currentWordCount / 200));
+
+  const getStatusLabel = () => {
+    if (saveStatus === 'saving') return 'Saving…';
+    if (lastSavedAt) return `Saved ${new Date(lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    return 'Saved';
+  };
+
   const handleOpenPublishModal = () => {
+    setPublishError(null);
+
     if (blogData) {
-      // Pre-populate modal with existing blog data for updates
       setPublishData({
         title: blogData.title || '',
         excerpt: blogData.excerpt || '',
@@ -105,9 +122,8 @@ export const EditorPage = () => {
         metaDescription: blogData.metaDescription || ''
       });
     } else {
-      // Reset modal for new publish
       setPublishData({
-        title: currentFile?.name.replace('.md', '') || '',
+        title: currentFile?.name.replace(/\.(md|txt)$/i, '') || '',
         excerpt: '',
         tags: '',
         metaTitle: '',
@@ -119,16 +135,24 @@ export const EditorPage = () => {
 
   const handlePublish = async () => {
     if (!currentFile) return;
-    
+
+    const nextTitle = (publishData.title || currentFile.name.replace(/\.(md|txt)$/i, '')).trim();
+    if (!nextTitle) {
+      setPublishError('A title is required before publishing.');
+      return;
+    }
+
     setIsPublishing(true);
+    setPublishError(null);
+
     try {
       await apiService.publishBlog({
         fileId: currentFile._id,
-        title: publishData.title || currentFile.name.replace('.md', ''),
-        excerpt: publishData.excerpt,
+        title: nextTitle,
+        excerpt: publishData.excerpt.trim(),
         tags: publishData.tags.split(',').map(tag => tag.trim()).filter(Boolean),
-        metaTitle: publishData.metaTitle,
-        metaDescription: publishData.metaDescription
+        metaTitle: publishData.metaTitle.trim(),
+        metaDescription: publishData.metaDescription.trim()
       });
       
       setShowPublishModal(false);
@@ -139,12 +163,12 @@ export const EditorPage = () => {
         metaTitle: '',
         metaDescription: ''
       });
-      // Reload analytics
-      loadBlogAnalytics();
+      await loadBlogAnalytics();
       alert(blogData ? 'Blog updated successfully!' : 'Blog published successfully!');
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to publish this blog';
       console.error('Failed to publish blog:', error);
-      alert(blogData ? 'Failed to update blog. Please try again.' : 'Failed to publish blog. Please try again.');
+      setPublishError(message);
     } finally {
       setIsPublishing(false);
     }
@@ -216,19 +240,21 @@ export const EditorPage = () => {
   // Debounced version of file content saving to prevent excessive API calls
   const debouncedUpdateFile = useDebounceAsyncCallback(async (id: string, content: string) => {
     try {
+      setSaveStatus('saving');
       await updateFile(id, { content });
+      setSaveStatus('saved');
+      setLastSavedAt(new Date().toISOString());
     } catch (error) {
       console.error('Failed to update file content:', error);
+      setSaveStatus('saved');
     }
   }, 1000); // 1 second debounce delay
 
   const handleContentChange = async (content: string) => {
     if (currentFile) {
-      // Update UI immediately for responsive typing experience
       setCurrentFile(prevFile => prevFile ? { ...prevFile, content } : null);
-      
-      // Debounced save to server
-      debouncedUpdateFile(currentFile._id, content);
+      setSaveStatus('saving');
+      await debouncedUpdateFile(currentFile._id, content);
     }
   };
 
@@ -254,63 +280,91 @@ export const EditorPage = () => {
       <div className="flex flex-1 pt-16">
         {/* Publish Modal */}
         {showPublishModal && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-            <div className="bg-white rounded-lg p-6 w-full max-w-md">
-              <h2 className="text-xl font-bold mb-4">{blogData ? 'Update Blog Post' : 'Publish Blog Post'}</h2>
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-2xl p-6 w-full max-w-xl shadow-2xl border border-slate-200">
+              <div className="flex items-start justify-between mb-5">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-blue-600">Publish</p>
+                  <h2 className="text-2xl font-bold text-slate-900 mt-2">{blogData ? 'Update blog post' : 'Publish blog post'}</h2>
+                </div>
+                <button
+                  onClick={() => {
+                    setShowPublishModal(false);
+                    setPublishError(null);
+                  }}
+                  className="text-slate-400 hover:text-slate-600 text-2xl leading-none"
+                  aria-label="Close publish dialog"
+                >
+                  ×
+                </button>
+              </div>
+
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Title</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Title</label>
                   <input
                     type="text"
                     value={publishData.title}
                     onChange={(e) => setPublishData(prev => ({ ...prev, title: e.target.value }))}
-                    placeholder={currentFile?.name.replace('.md', '') || 'Enter title'}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder={currentFile?.name.replace(/\.(md|txt)$/i, '') || 'Enter title'}
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Excerpt</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Excerpt</label>
                   <textarea
                     value={publishData.excerpt}
                     onChange={(e) => setPublishData(prev => ({ ...prev, excerpt: e.target.value }))}
                     placeholder="Brief description of your post"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                     rows={3}
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Tags</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Tags</label>
                   <input
                     type="text"
                     value={publishData.tags}
                     onChange={(e) => setPublishData(prev => ({ ...prev, tags: e.target.value }))}
                     placeholder="Comma-separated tags"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Meta Title</label>
-                  <input
-                    type="text"
-                    value={publishData.metaTitle}
-                    onChange={(e) => setPublishData(prev => ({ ...prev, metaTitle: e.target.value }))}
-                    placeholder="SEO title for search engines"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                <div className="grid md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Meta Title</label>
+                    <input
+                      type="text"
+                      value={publishData.metaTitle}
+                      onChange={(e) => setPublishData(prev => ({ ...prev, metaTitle: e.target.value }))}
+                      placeholder="SEO title"
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Meta Description</label>
+                    <textarea
+                      value={publishData.metaDescription}
+                      onChange={(e) => setPublishData(prev => ({ ...prev, metaDescription: e.target.value }))}
+                      placeholder="SEO description"
+                      className="w-full px-3 py-2.5 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      rows={3}
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Meta Description</label>
-                  <textarea
-                    value={publishData.metaDescription}
-                    onChange={(e) => setPublishData(prev => ({ ...prev, metaDescription: e.target.value }))}
-                    placeholder="SEO description for search engines"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    rows={2}
-                  />
-                </div>
-                <div className="flex space-x-3">
+
+                {publishError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    {publishError}
+                  </div>
+                )}
+
+                <div className="flex space-x-3 pt-2">
                   <Button
-                    onClick={() => setShowPublishModal(false)}
+                    onClick={() => {
+                      setShowPublishModal(false);
+                      setPublishError(null);
+                    }}
                     variant="secondary"
                     className="flex-1"
                   >
@@ -319,9 +373,9 @@ export const EditorPage = () => {
                   <Button
                     onClick={handlePublish}
                     disabled={isPublishing}
-                    className="flex-1 bg-blue-600 hover:bg-blue-700"
+                    className="flex-1 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700"
                   >
-                    {isPublishing ? (blogData ? 'Updating...' : 'Publishing...') : (blogData ? 'Update' : 'Publish')}
+                    {isPublishing ? (blogData ? 'Updating...' : 'Publishing...') : (blogData ? 'Update blog' : 'Publish blog')}
                   </Button>
                 </div>
               </div>
@@ -346,34 +400,48 @@ export const EditorPage = () => {
         <div className="flex-1 flex flex-col">
           {/* Top Bar with Publish Button and Analytics */}
           {currentFile && (
-            <div className="bg-white border-b border-gray-200 p-4 mx-4 mt-4 rounded-lg shadow-sm">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-4">
-                  <h2 className="text-lg font-semibold text-gray-900">{currentFile.name}</h2>
-                  {blogAnalytics && (
-                    <div className="flex items-center space-x-4 text-sm text-gray-600">
-                      <div className="flex items-center">
-                        <Eye className="w-4 h-4 mr-1" />
-                        {blogAnalytics.views} views
-                      </div>
-                      <div className="flex items-center">
-                        <Heart className="w-4 h-4 mr-1" />
-                        {blogAnalytics.likes} likes
-                      </div>
-                      <div className="flex items-center">
-                        <Share2 className="w-4 h-4 mr-1" />
-                        {blogAnalytics.shares} shares
-                      </div>
-                      <div className="flex items-center">
-                        <Calendar className="w-4 h-4 mr-1" />
-                        {blogAnalytics.publishedAt 
-                          ? new Date(blogAnalytics.publishedAt).toLocaleDateString()
-                          : 'Not published'
-                        }
-                      </div>
+            <div className="bg-white border-b border-slate-200 p-4 mx-4 mt-4 rounded-2xl shadow-sm">
+              <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center gap-3">
+                    <h2 className="text-xl font-bold text-slate-900">{currentFile.name}</h2>
+                    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${saveStatus === 'saving' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                      {getStatusLabel()}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 text-sm text-slate-600">
+                    <div className="flex items-center">
+                      <span className="font-medium mr-1">{currentWordCount}</span>
+                      words
                     </div>
-                  )}
+                    <div className="flex items-center">
+                      <Clock3 className="w-4 h-4 mr-1" />
+                      {estimatedReadTime} min read
+                    </div>
+                    {blogAnalytics && (
+                      <>
+                        <div className="flex items-center">
+                          <Eye className="w-4 h-4 mr-1" />
+                          {blogAnalytics.views} views
+                        </div>
+                        <div className="flex items-center">
+                          <Heart className="w-4 h-4 mr-1" />
+                          {blogAnalytics.likes} likes
+                        </div>
+                        <div className="flex items-center">
+                          <Share2 className="w-4 h-4 mr-1" />
+                          {blogAnalytics.shares} shares
+                        </div>
+                        <div className="flex items-center">
+                          <Calendar className="w-4 h-4 mr-1" />
+                          {blogAnalytics.publishedAt ? new Date(blogAnalytics.publishedAt).toLocaleDateString() : 'Not published'}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
+
                 <div className="flex items-center space-x-3">
                   <Button
                     onClick={() => navigate('/dashboard')}
@@ -385,7 +453,7 @@ export const EditorPage = () => {
                   </Button>
                   <Button
                     onClick={handleOpenPublishModal}
-                    className="bg-blue-600 hover:bg-blue-700"
+                    className="bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700"
                     size="sm"
                   >
                     <Send className="w-4 h-4 mr-2" />

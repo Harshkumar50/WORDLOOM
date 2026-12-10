@@ -2,6 +2,7 @@
 export type User = {
   _id: string;
   email: string;
+  role: 'USER' | 'ADMIN';
 };
 
 export type LoginCredentials = {
@@ -16,7 +17,6 @@ export type RegisterCredentials = {
 
 export type AuthResponse = {
   accessToken: string;
-  refreshToken: string;
   user: User;
 };
 
@@ -112,6 +112,23 @@ export type BlogsResponse = {
   total: number;
 };
 
+export type BookmarkedBlogType = Pick<
+  BlogType,
+  '_id' | 'title' | 'excerpt' | 'slug' | 'publishedAt' | 'views' | 'likes' | 'readTime' | 'tags'
+> & {
+  userId: {
+    _id: string;
+    email: string;
+  };
+};
+
+export type BookmarksResponse = {
+  blogs: BookmarkedBlogType[];
+  totalPages: number;
+  currentPage: number;
+  total: number;
+};
+
 export type SearchResponse = {
   blogs: BlogType[];
   totalPages: number;
@@ -184,9 +201,54 @@ export type DashboardAnalytics = {
   recentBlogs: BlogType[];
   blogCount: number;
   publishedCount: number;
+  draftCount: number;
+  bookmarkCount: number;
   period: {
     days: number;
     startDate: string;
     endDate: string;
   };
+};
+
+export type AdminUser = Pick<User, '_id' | 'email' | 'role'> & {
+  isActive: boolean;
+  createdAt: string;
+};
+
+export type AdminBlog = Pick<
+  BlogType,
+  '_id' | 'title' | 'slug' | 'status' | 'publishedAt' | 'views' | 'likes' | 'createdAt'
+> & {
+  userId: { _id: string; email: string };
+};
+
+export type ContentReport = {
+  _id: string;
+  reason: string;
+  status: 'pending' | 'resolved' | 'rejected';
+  createdAt: string;
+  reviewNote?: string;
+  reporterId: { _id: string; email: string };
+  blogId: { _id: string; title: string; slug: string; status: BlogType['status'] } | null;
+  reviewedBy?: { _id: string; email: string };
+};
+
+export type AdminActivity = {
+  _id: string;
+  action: string;
+  targetType: 'user' | 'blog' | 'report';
+  targetId: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+  actorId: { _id: string; email: string };
+};
+
+export type AdminDashboardData = {
+  userCount: number;
+  activeUserCount: number;
+  blogCount: number;
+  publishedBlogCount: number;
+  draftBlogCount: number;
+  pendingReportCount: number;
+  recentActivity: AdminActivity[];
 };

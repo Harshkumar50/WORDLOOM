@@ -1,7 +1,7 @@
-import { useRef } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { lazy, Suspense, useRef } from 'react';
 import { Download, Eye } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+
+const MarkdownRenderer = lazy(() => import('react-markdown'));
 
 interface PreviewProps {
   content: string;
@@ -14,19 +14,27 @@ export const Preview = ({
 }: PreviewProps) => {
   const previewRef = useRef<HTMLDivElement>(null);
 
-  const handleDownloadPDF = () => {
+  const handleDownloadPDF = async () => {
     if (!previewRef.current) return;
 
-    const element = previewRef.current;
-    const opt = {
-      margin: [10, 10],
-      filename: 'document.pdf',
-      image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2 },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const }
-    };
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+      import('html2canvas'),
+      import('jspdf'),
+    ]);
 
-    html2pdf().set(opt).from(element).save();
+    const element = previewRef.current;
+    const canvas = await html2canvas(element, {
+      scale: 2,
+      backgroundColor: '#ffffff',
+    });
+
+    const imgData = canvas.toDataURL('image/png');
+    const pdf = new jsPDF('p', 'mm', 'a4');
+    const pdfWidth = pdf.internal.pageSize.getWidth();
+    const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+
+    pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+    pdf.save('document.pdf');
   };
 
   return (
@@ -62,7 +70,9 @@ export const Preview = ({
           }}
         >
           <div className="prose-headings:text-gray-900 prose-p:text-gray-700 prose-a:text-blue-600 prose-strong:text-gray-900 prose-code:text-purple-600 prose-code:bg-purple-50 prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-pre:bg-gray-900 prose-pre:text-gray-100 prose-blockquote:border-l-blue-500 prose-blockquote:bg-blue-50 prose-blockquote:text-gray-700">
-            <ReactMarkdown>{content || '# Welcome to BlogSpace\n\nStart typing in the editor to see your content rendered here!'}</ReactMarkdown>
+            <Suspense fallback={<div className="text-gray-400">Rendering preview...</div>}>
+              <MarkdownRenderer>{content || '# Welcome to BlogSpace\n\nStart typing in the editor to see your content rendered here!'}</MarkdownRenderer>
+            </Suspense>
           </div>
         </div>
         <div className="absolute bottom-4 right-4 flex items-center space-x-2">

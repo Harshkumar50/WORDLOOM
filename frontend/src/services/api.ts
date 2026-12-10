@@ -11,38 +11,67 @@ import type {
   BlogInteractionResponse,
   BlogAnalytics,
   DashboardAnalytics,
-  SearchResponse
+  SearchResponse,
+  BookmarksResponse,
+  User,
+  AdminDashboardData,
+  AdminUser,
+  AdminBlog,
+  ContentReport,
+  AdminActivity
 } from '../types';
 
-const API_BASE_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000/api';
+const API_BASE_URL = (import.meta.env.VITE_BACKEND_URL || '/api').replace(/\/$/, '');
+
+const readJsonResponse = async (response: Response): Promise<Record<string, unknown>> => {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    if (!response.ok) {
+      return { error: `HTTP error! status: ${response.status}` };
+    }
+    throw new Error('Server returned a non-JSON response');
+  }
+
+  try {
+    const data: unknown = await response.json();
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      return data as Record<string, unknown>;
+    }
+    throw new Error('Server returned an unexpected response');
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error('Server returned invalid JSON');
+    }
+    throw error;
+  }
+};
+
+const getErrorMessage = (data: Record<string, unknown>, fallback: string) =>
+  typeof data.error === 'string' ? data.error : fallback;
 
 class ApiService {
   private accessToken: string | null = null;
-  private refreshToken: string | null = null;
+  private refreshPromise: Promise<AuthResponse | null> | null = null;
 
   constructor() {
-    // Load tokens from localStorage on initialization
     this.loadTokens();
   }
 
   private loadTokens() {
-    this.accessToken = localStorage.getItem('accessToken');
-    this.refreshToken = localStorage.getItem('refreshToken');
+    this.accessToken = null;
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+    localStorage.removeItem('user');
   }
 
-  private saveTokens(accessToken: string, refreshToken: string) {
+  private saveTokens(accessToken: string) {
     this.accessToken = accessToken;
-    this.refreshToken = refreshToken;
-    localStorage.setItem('accessToken', accessToken);
-    localStorage.setItem('refreshToken', refreshToken);
   }
 
   private clearTokens() {
     this.accessToken = null;
-    this.refreshToken = null;
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
-    localStorage.removeItem('user');
+    this.loadTokens();
+    window.dispatchEvent(new Event('wordloom:session-expired'));
   }
 
   private async request<T>(
@@ -53,6 +82,7 @@ class ApiService {
     
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'X-CSRF-Protection': '1',
       ...(options.headers as Record<string, string>),
     };
 
@@ -64,10 +94,11 @@ class ApiService {
     try {
       const response = await fetch(url, {
         ...options,
+        credentials: 'include',
         headers,
       });
 
-      const data = await response.json();
+      const data = await readJsonResponse(response);
 
       if (!response.ok) {
         // Handle token expiration
@@ -78,52 +109,80 @@ class ApiService {
             headers.Authorization = `Bearer ${this.accessToken}`;
             const retryResponse = await fetch(url, {
               ...options,
+              credentials: 'include',
               headers,
             });
             
+            const retryData = await readJsonResponse(retryResponse);
             if (retryResponse.ok) {
-              return await retryResponse.json();
+              return retryData as T;
             }
+            if (retryResponse.status === 401) this.clearTokens();
+            throw new Error(getErrorMessage(retryData, `HTTP error! status: ${retryResponse.status}`));
           }
+        } else if (response.status === 401) {
+          this.clearTokens();
         }
         
-        throw new Error(data.error || `HTTP error! status: ${response.status}`);
+        throw new Error(getErrorMessage(data, `HTTP error! status: ${response.status}`));
       }
 
-      return data;
+      return data as T;
     } catch (error) {
       console.error('API request failed:', error);
       throw error;
     }
   }
 
-  private async refreshAccessToken(): Promise<boolean> {
-    if (!this.refreshToken) {
-      return false;
+  private refreshSession(): Promise<AuthResponse | null> {
+    if (!this.refreshPromise) {
+      this.refreshPromise = (async () => {
+        const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Protection': '1',
+          },
+          credentials: 'include',
+        });
+
+        if (!response.ok) {
+          this.clearTokens();
+          return null;
+        }
+
+        const data = await readJsonResponse(response) as AuthResponse;
+        this.saveTokens(data.accessToken);
+        return data;
+      })().catch((error) => {
+        this.clearTokens();
+        throw error;
+      }).finally(() => {
+        this.refreshPromise = null;
+      });
     }
 
-    try {
-      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ refreshToken: this.refreshToken }),
-      });
+    return this.refreshPromise;
+  }
 
-      if (response.ok) {
-        const data = await response.json();
-        this.accessToken = data.accessToken;
-        localStorage.setItem('accessToken', data.accessToken);
-        return true;
-      }
+  private async refreshAccessToken(): Promise<boolean> {
+    try {
+      return (await this.refreshSession()) !== null;
     } catch (error) {
       console.error('Token refresh failed:', error);
+      return false;
     }
+  }
 
-    // If refresh fails, clear tokens
-    this.clearTokens();
-    return false;
+  async restoreSession(): Promise<User | null> {
+    try {
+      const session = await this.refreshSession();
+      return session ? session.user : null;
+    } catch (error) {
+      console.error('Session restoration failed:', error);
+      this.clearTokens();
+      throw error;
+    }
   }
 
   // Authentication methods
@@ -133,8 +192,7 @@ class ApiService {
       body: JSON.stringify(credentials),
     });
 
-    this.saveTokens(response.accessToken, response.refreshToken);
-    localStorage.setItem('user', JSON.stringify(response.user));
+    this.saveTokens(response.accessToken);
     return response;
   }
 
@@ -144,8 +202,7 @@ class ApiService {
       body: JSON.stringify(credentials),
     });
 
-    this.saveTokens(response.accessToken, response.refreshToken);
-    localStorage.setItem('user', JSON.stringify(response.user));
+    this.saveTokens(response.accessToken);
     return response;
   }
 
@@ -153,7 +210,6 @@ class ApiService {
     try {
       await this.request('/auth/logout', {
         method: 'POST',
-        body: JSON.stringify({ refreshToken: this.refreshToken }),
       });
     } catch (error) {
       console.error('Logout request failed:', error);
@@ -319,14 +375,89 @@ class ApiService {
     return await this.request(`/blogs/dashboard?days=${days}`);
   }
 
+  async getBookmarks(page: number = 1, limit: number = 10): Promise<BookmarksResponse> {
+    return await this.request(`/bookmarks?page=${page}&limit=${limit}`);
+  }
+
+  async getBookmarkStatus(blogId: string): Promise<{ bookmarked: boolean }> {
+    return await this.request(`/bookmarks/status/${blogId}`);
+  }
+
+  async bookmarkBlog(blogId: string): Promise<{ bookmarked: boolean }> {
+    return await this.request(`/bookmarks/${blogId}`, { method: 'POST' });
+  }
+
+  async unbookmarkBlog(blogId: string): Promise<{ bookmarked: boolean }> {
+    return await this.request(`/bookmarks/${blogId}`, { method: 'DELETE' });
+  }
+
+  async reportBlog(blogId: string, reason: string): Promise<{ id: string; status: string; message: string }> {
+    return await this.request(`/reports/${blogId}`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  async getAdminDashboard(): Promise<AdminDashboardData> {
+    return await this.request('/admin/dashboard');
+  }
+
+  async getAdminUsers(params: { page?: number; search?: string } = {}): Promise<{ users: AdminUser[]; total: number; page: number; totalPages: number }> {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', params.page.toString());
+    if (params.search) query.set('search', params.search);
+    return await this.request(`/admin/users?${query.toString()}`);
+  }
+
+  async updateAdminUserRole(userId: string, role: User['role']): Promise<{ user: AdminUser }> {
+    return await this.request(`/admin/users/${userId}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    });
+  }
+
+  async updateAdminUserStatus(userId: string, isActive: boolean): Promise<{ user: AdminUser }> {
+    return await this.request(`/admin/users/${userId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    });
+  }
+
+  async getAdminBlogs(params: { page?: number; status?: string } = {}): Promise<{ blogs: AdminBlog[]; total: number; page: number; totalPages: number }> {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', params.page.toString());
+    if (params.status) query.set('status', params.status);
+    return await this.request(`/admin/blogs?${query.toString()}`);
+  }
+
+  async moderateBlog(blogId: string, status: BlogType['status']): Promise<void> {
+    await this.request(`/admin/blogs/${blogId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  }
+
+  async getAdminReports(params: { page?: number; status?: string } = {}): Promise<{ reports: ContentReport[]; total: number; page: number; totalPages: number }> {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', params.page.toString());
+    if (params.status) query.set('status', params.status);
+    return await this.request(`/admin/reports?${query.toString()}`);
+  }
+
+  async reviewReport(reportId: string, status: 'resolved' | 'rejected', reviewNote = ''): Promise<void> {
+    await this.request(`/admin/reports/${reportId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, reviewNote }),
+    });
+  }
+
+  async getAdminActivity(page = 1): Promise<{ activity: AdminActivity[]; total: number; page: number; totalPages: number }> {
+    return await this.request(`/admin/activity?page=${page}`);
+  }
+
   // Utility methods
   isAuthenticated(): boolean {
     return !!this.accessToken;
-  }
-
-  getUser() {
-    const user = localStorage.getItem('user');
-    return user ? JSON.parse(user) : null;
   }
 }
 

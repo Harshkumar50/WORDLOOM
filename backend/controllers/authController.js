@@ -1,161 +1,234 @@
-const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Folder = require('../models/Folder');
+const RefreshSession = require('../models/RefreshSession');
+const {
+  REFRESH_IDLE_TTL_MS,
+  REFRESH_ABSOLUTE_TTL_MS,
+  MAX_PREVIOUS_TOKEN_HASHES,
+  generateAccessToken,
+  generateRefreshToken,
+  hashRefreshToken
+} = require('../utils/authTokens');
+const {
+  COOKIE_NAME,
+  getRefreshCookieOptions
+} = require('../config/authCookies');
 
-const generateAccessToken = (userId) => {
-  return jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '15m' });
+const publicUser = (user) => ({
+  _id: user._id,
+  email: user.email,
+  role: user.role || 'USER'
+});
+
+const setRefreshCookie = (res, token) => {
+  res.cookie(COOKIE_NAME, token, getRefreshCookieOptions());
 };
 
-const generateRefreshToken = (userId) => {
-  return jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
+const clearRefreshCookie = (res) => {
+  const { maxAge, ...options } = getRefreshCookieOptions();
+  res.clearCookie(COOKIE_NAME, options);
+};
+
+const createRefreshSession = async (user) => {
+  const token = generateRefreshToken();
+  const now = Date.now();
+
+  await RefreshSession.create({
+    userId: user._id,
+    tokenHash: hashRefreshToken(token),
+    previousTokenHashes: [],
+    expiresAt: new Date(now + REFRESH_IDLE_TTL_MS),
+    absoluteExpiresAt: new Date(now + REFRESH_ABSOLUTE_TTL_MS)
+  });
+
+  return token;
+};
+
+const sendAuthenticated = async (user, res, status = 200) => {
+  const accessToken = generateAccessToken(user._id);
+  const refreshToken = await createRefreshSession(user);
+  setRefreshCookie(res, refreshToken);
+  res.status(status).json({
+    accessToken,
+    user: publicUser(user)
+  });
 };
 
 const register = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const body = req.body || {};
+    const email = typeof body.email === 'string'
+      ? body.email.trim().toLowerCase()
+      : '';
+    const password = body.password;
 
-    // Validate input
-    if (!email || !password) {
+    if (!email || typeof password !== 'string') {
       return res.status(400).json({ error: 'Email and password are required' });
     }
-
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.status(400).json({ error: 'User already exists' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Enter a valid email address' });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
     }
 
-    // First save the user
     const user = new User({ email, password });
     await user.save();
 
-    // Then generate tokens using the saved user's _id
-    const accessToken = generateAccessToken(user._id);
-    const refreshToken = generateRefreshToken(user._id);
-    
-    // Store refresh token
-    user.refreshTokens.push({ token: refreshToken });
-    await user.save();
-
-    // Create default folder for new user
-    const defaultFolder = new Folder({
+    await new Folder({
       name: 'My Documents',
       userId: user._id,
       parentId: null,
       isOpen: true
-    });
-    await defaultFolder.save();
+    }).save();
 
-    res.status(201).json({ 
-      accessToken,
-      refreshToken,
-      user: { id: user._id, email: user.email } 
-    });
+    await sendAuthenticated(user, res, 201);
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ error: 'User already exists' });
+    }
     console.error('Registration error:', error);
-    res.status(500).json({ error: 'Server error: ' + error.message });
+    res.status(500).json({ error: 'Server error' });
   }
 };
 
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const body = req.body || {};
+    const email = typeof body.email === 'string'
+      ? body.email.trim().toLowerCase()
+      : '';
+    const password = body.password;
 
-    // Validate input
-    if (!email || !password) {
+    if (!email || typeof password !== 'string' || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
 
     const user = await User.findOne({ email });
-    if (!user) {
-      return res.status(400).json({ error: 'Invalid credentials' });
+    if (!user || !user.isActive || !(await user.comparePassword(password))) {
+      return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const isMatch = await user.comparePassword(password);
-    if (!isMatch) {
-      return res.status(400).json({ error: 'Invalid credentials' });
-    }
-
-    // Generate tokens
-    const accessToken = generateAccessToken(user._id);
-    const refreshToken = generateRefreshToken(user._id);
-    
-    // Store refresh token
-    user.refreshTokens.push({ token: refreshToken });
-    await user.save();
-
-    res.json({ 
-      accessToken,
-      refreshToken,
-      user: { id: user._id, email: user.email } 
-    });
+    await sendAuthenticated(user, res);
   } catch (error) {
     console.error('Login error:', error);
-    res.status(500).json({ error: 'Server error: ' + error.message });
+    res.status(500).json({ error: 'Server error' });
   }
 };
 
 const refresh = async (req, res) => {
+  const token = req.cookies && req.cookies[COOKIE_NAME];
+  if (!token) {
+    clearRefreshCookie(res);
+    return res.status(401).json({ error: 'Refresh session required' });
+  }
+
   try {
-    const { refreshToken } = req.body;
+    const tokenHash = hashRefreshToken(token);
+    const session = await RefreshSession.findOne({
+      $or: [{ tokenHash }, { previousTokenHashes: tokenHash }]
+    });
 
-    if (!refreshToken) {
-      return res.status(401).json({ error: 'Refresh token required' });
+    if (!session) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Invalid refresh session' });
     }
 
-    // Verify refresh token
-    const decoded = jwt.verify(refreshToken, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.userId);
-
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid refresh token' });
+    if (session.previousTokenHashes.includes(tokenHash)) {
+      await RefreshSession.deleteOne({ _id: session._id });
+      clearRefreshCookie(res);
+      return res.status(401).json({
+        error: 'Refresh token reuse detected; sign in again',
+        code: 'REFRESH_TOKEN_REUSED'
+      });
     }
 
-    // Check if refresh token exists in user's tokens
-    const tokenExists = user.refreshTokens.some(t => t.token === refreshToken);
-    if (!tokenExists) {
-      return res.status(401).json({ error: 'Invalid refresh token' });
+    const now = Date.now();
+    if (session.expiresAt <= now || session.absoluteExpiresAt <= now) {
+      await RefreshSession.deleteOne({ _id: session._id });
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Refresh session expired' });
     }
 
-    // Generate new access token
-    const newAccessToken = generateAccessToken(user._id);
+    const user = await User.findById(session.userId);
+    if (!user || !user.isActive) {
+      await RefreshSession.deleteOne({ _id: session._id });
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Invalid refresh session' });
+    }
 
-    res.json({ accessToken: newAccessToken });
+    const newToken = generateRefreshToken();
+    const newTokenHash = hashRefreshToken(newToken);
+    const expiresAt = Math.min(now + REFRESH_IDLE_TTL_MS, session.absoluteExpiresAt.getTime());
+    const rotatedSession = await RefreshSession.findOneAndUpdate(
+      {
+        _id: session._id,
+        tokenHash,
+        expiresAt: { $gt: new Date(now) },
+        absoluteExpiresAt: { $gt: new Date(now) }
+      },
+      {
+        $set: {
+          tokenHash: newTokenHash,
+          expiresAt: new Date(expiresAt)
+        },
+        $push: {
+          previousTokenHashes: {
+            $each: [tokenHash],
+            $slice: -MAX_PREVIOUS_TOKEN_HASHES
+          }
+        }
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (!rotatedSession) {
+      await RefreshSession.deleteOne({ _id: session._id });
+      clearRefreshCookie(res);
+      return res.status(401).json({
+        error: 'Refresh token reuse detected; sign in again',
+        code: 'REFRESH_TOKEN_REUSED'
+      });
+    }
+
+    setRefreshCookie(res, newToken);
+    res.json({
+      accessToken: generateAccessToken(user._id),
+      user: publicUser(user)
+    });
   } catch (error) {
-    res.status(401).json({ error: 'Invalid refresh token' });
+    console.error('Refresh session error:', error);
+    res.status(500).json({ error: 'Could not refresh session' });
   }
 };
 
 const logout = async (req, res) => {
   try {
-    const { refreshToken } = req.body;
-    const userId = req.user._id;
-
-    if (refreshToken) {
-      // Remove specific refresh token
-      await User.findByIdAndUpdate(userId, {
-        $pull: { refreshTokens: { token: refreshToken } }
+    const token = req.cookies && req.cookies[COOKIE_NAME];
+    if (token) {
+      const tokenHash = hashRefreshToken(token);
+      await RefreshSession.deleteOne({
+        $or: [{ tokenHash }, { previousTokenHashes: tokenHash }]
       });
     }
-
+    clearRefreshCookie(res);
     res.json({ message: 'Logged out successfully' });
   } catch (error) {
-    res.status(500).json({ error: 'Server error' });
+    console.error('Logout error:', error);
+    clearRefreshCookie(res);
+    res.status(500).json({ error: 'Could not log out' });
   }
 };
 
 const logoutAll = async (req, res) => {
   try {
-    const userId = req.user._id;
-
-    // Remove all refresh tokens
-    await User.findByIdAndUpdate(userId, {
-      $set: { refreshTokens: [] }
-    });
-
+    await RefreshSession.deleteMany({ userId: req.user._id });
+    clearRefreshCookie(res);
     res.json({ message: 'Logged out from all devices' });
   } catch (error) {
-    res.status(500).json({ error: 'Server error' });
+    console.error('Logout all error:', error);
+    res.status(500).json({ error: 'Could not log out from all devices' });
   }
 };
 
-module.exports = { register, login, refresh, logout, logoutAll }; 
+module.exports = { register, login, refresh, logout, logoutAll };
