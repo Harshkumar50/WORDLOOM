@@ -4,9 +4,11 @@ const RefreshSession = require('../models/RefreshSession');
 const {
   REFRESH_IDLE_TTL_MS,
   REFRESH_ABSOLUTE_TTL_MS,
+  REFRESH_ROTATION_GRACE_MS,
   MAX_PREVIOUS_TOKEN_HASHES,
   generateAccessToken,
   generateRefreshToken,
+  generateRotatedRefreshToken,
   hashRefreshToken
 } = require('../utils/authTokens');
 const {
@@ -134,20 +136,36 @@ const refresh = async (req, res) => {
       return res.status(401).json({ error: 'Invalid refresh session' });
     }
 
+    const now = Date.now();
+    const wasRotatedRecently = (candidateSession) => {
+      if (!candidateSession.lastRotatedAt) return false;
+      const age = now - new Date(candidateSession.lastRotatedAt).getTime();
+      return age >= 0 && age <= REFRESH_ROTATION_GRACE_MS;
+    };
+
+    if (session.expiresAt <= now || session.absoluteExpiresAt <= now) {
+      await RefreshSession.deleteOne({ _id: session._id });
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Refresh session expired' });
+    }
+
     if (session.previousTokenHashes.includes(tokenHash)) {
+      if (wasRotatedRecently(session)) {
+        return res
+          .set('Retry-After', '1')
+          .status(409)
+          .json({
+            error: 'Refresh session rotated; retry with the updated cookie',
+            code: 'REFRESH_TOKEN_ROTATED'
+          });
+      }
+
       await RefreshSession.deleteOne({ _id: session._id });
       clearRefreshCookie(res);
       return res.status(401).json({
         error: 'Refresh token reuse detected; sign in again',
         code: 'REFRESH_TOKEN_REUSED'
       });
-    }
-
-    const now = Date.now();
-    if (session.expiresAt <= now || session.absoluteExpiresAt <= now) {
-      await RefreshSession.deleteOne({ _id: session._id });
-      clearRefreshCookie(res);
-      return res.status(401).json({ error: 'Refresh session expired' });
     }
 
     const user = await User.findById(session.userId);
@@ -157,7 +175,7 @@ const refresh = async (req, res) => {
       return res.status(401).json({ error: 'Invalid refresh session' });
     }
 
-    const newToken = generateRefreshToken();
+    const newToken = generateRotatedRefreshToken(session._id, tokenHash);
     const newTokenHash = hashRefreshToken(newToken);
     const expiresAt = Math.min(now + REFRESH_IDLE_TTL_MS, session.absoluteExpiresAt.getTime());
     const rotatedSession = await RefreshSession.findOneAndUpdate(
@@ -170,7 +188,8 @@ const refresh = async (req, res) => {
       {
         $set: {
           tokenHash: newTokenHash,
-          expiresAt: new Date(expiresAt)
+          expiresAt: new Date(expiresAt),
+          lastRotatedAt: new Date(now)
         },
         $push: {
           previousTokenHashes: {
@@ -183,12 +202,19 @@ const refresh = async (req, res) => {
     );
 
     if (!rotatedSession) {
-      await RefreshSession.deleteOne({ _id: session._id });
-      clearRefreshCookie(res);
-      return res.status(401).json({
-        error: 'Refresh token reuse detected; sign in again',
-        code: 'REFRESH_TOKEN_REUSED'
-      });
+      const currentSession = await RefreshSession.findById(session._id);
+      if (
+        !currentSession ||
+        currentSession.tokenHash !== newTokenHash ||
+        !wasRotatedRecently(currentSession)
+      ) {
+        await RefreshSession.deleteOne({ _id: session._id });
+        clearRefreshCookie(res);
+        return res.status(401).json({
+          error: 'Refresh token reuse detected; sign in again',
+          code: 'REFRESH_TOKEN_REUSED'
+        });
+      }
     }
 
     setRefreshCookie(res, newToken);

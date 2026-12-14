@@ -15,6 +15,9 @@ const refreshSessionSchema = new mongoose.Schema({
   previousTokenHashes: [{
     type: String
   }],
+  lastRotatedAt: {
+    type: Date
+  },
   expiresAt: {
     type: Date,
     required: true

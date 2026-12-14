@@ -26,14 +26,60 @@ export const Preview = ({
     const canvas = await html2canvas(element, {
       scale: 2,
       backgroundColor: '#ffffff',
+      height: element.scrollHeight,
+      windowHeight: Math.max(window.innerHeight, element.scrollHeight),
+      onclone: (clonedDocument) => {
+        const clonedElement = clonedDocument.querySelector('[data-pdf-export]');
+        if (clonedElement) {
+          const existingStyle = clonedElement.getAttribute('style') || '';
+          clonedElement.setAttribute(
+            'style',
+            `${existingStyle};height:auto;max-height:none;overflow:visible`
+          );
+          Object.assign(clonedElement, { scrollTop: 0 });
+        }
+      },
     });
 
-    const imgData = canvas.toDataURL('image/png');
     const pdf = new jsPDF('p', 'mm', 'a4');
     const pdfWidth = pdf.internal.pageSize.getWidth();
-    const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+    const pdfHeight = pdf.internal.pageSize.getHeight();
+    const pageHeight = Math.floor((canvas.width * pdfHeight) / pdfWidth);
+    const pageCanvas = document.createElement('canvas');
+    const pageContext = pageCanvas.getContext('2d');
 
-    pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+    if (!pageContext || pageHeight < 1) {
+      throw new Error('Could not paginate the document for PDF export');
+    }
+
+    pageCanvas.width = canvas.width;
+    for (let offset = 0; offset < canvas.height; offset += pageHeight) {
+      const currentPageHeight = Math.min(pageHeight, canvas.height - offset);
+      pageCanvas.height = currentPageHeight;
+      pageContext.drawImage(
+        canvas,
+        0,
+        offset,
+        canvas.width,
+        currentPageHeight,
+        0,
+        0,
+        canvas.width,
+        currentPageHeight
+      );
+
+      if (offset > 0) pdf.addPage();
+      const pageImage = pageCanvas.toDataURL('image/png');
+      pdf.addImage(
+        pageImage,
+        'PNG',
+        0,
+        0,
+        pdfWidth,
+        (currentPageHeight * pdfWidth) / canvas.width
+      );
+    }
+
     pdf.save('document.pdf');
   };
 
@@ -63,6 +109,7 @@ export const Preview = ({
       <div className="flex-1 relative bg-white">
         <div 
           ref={previewRef} 
+          data-pdf-export
           className="prose prose-sm max-w-none p-6 h-full overflow-auto scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100"
           style={{
             fontFamily: '"Inter", "Segoe UI", "Roboto", sans-serif',

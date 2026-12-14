@@ -8,6 +8,7 @@ const {
   getRefreshCookieOptions
 } = require('./config/authCookies');
 const { getAccessTokenSecret } = require('./utils/authTokens');
+const { connectToDatabase } = require('./config/database');
 
 const authRoutes = require('./routes/auth');
 const fileRoutes = require('./routes/files');
@@ -42,13 +43,39 @@ app.use(cors({
       callback(null, true);
       return;
     }
-    callback(new Error('CORS policy does not allow this origin'));
+    callback(null, false);
   },
   allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Protection'],
+  exposedHeaders: ['Retry-After'],
   credentials: true
 }));
+app.options('*', (req, res, next) => {
+  const origin = req.get('origin');
+  if (origin && !allowedOrigins.includes(origin)) {
+    return res.sendStatus(403);
+  }
+  return next();
+});
 app.use(cookieParser());
 app.use(express.json({ limit: '1mb' }));
+
+app.use(async (req, res, next) => {
+  if (process.env.VERCEL !== '1' || req.path === '/api/health') {
+    return next();
+  }
+
+  try {
+    await connectToDatabase();
+    return next();
+  } catch (error) {
+    console.error('MongoDB connection error:', error.message);
+    return res.status(503).json({
+      status: 'not_ready',
+      database: 'disconnected',
+      message: 'Database is not ready yet'
+    });
+  }
+});
 
 app.get('/api/health', (req, res) => {
   res.status(200).json({

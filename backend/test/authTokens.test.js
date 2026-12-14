@@ -4,10 +4,15 @@ const jwt = require('jsonwebtoken');
 const {
   ACCESS_TOKEN_TTL,
   generateAccessToken,
+  generateRotatedRefreshToken,
   generateRefreshToken,
   hashRefreshToken
 } = require('../utils/authTokens');
-const { getRefreshCookieOptions, requireTrustedOrigin } = require('../config/authCookies');
+const {
+  getAllowedOrigins,
+  getRefreshCookieOptions,
+  requireTrustedOrigin
+} = require('../config/authCookies');
 
 test('access tokens are short-lived and signed with the configured access secret', () => {
   const previousSecret = process.env.JWT_ACCESS_SECRET;
@@ -48,6 +53,21 @@ test('refresh tokens are opaque and only their hash is persisted', () => {
   assert.equal(token.length, 43);
   assert.match(hashRefreshToken(token), /^[a-f0-9]{64}$/);
   assert.notEqual(hashRefreshToken(token), token);
+});
+
+test('concurrent rotations deterministically produce the same opaque replacement token', () => {
+  const previousSecret = process.env.JWT_ACCESS_SECRET;
+  process.env.JWT_ACCESS_SECRET = 'test-secret-with-more-than-thirty-two-bytes';
+
+  try {
+    const token = generateRotatedRefreshToken('session-id', 'previous-token-hash');
+    assert.equal(token, generateRotatedRefreshToken('session-id', 'previous-token-hash'));
+    assert.equal(token.length, 43);
+    assert.notEqual(token, 'previous-token-hash');
+  } finally {
+    if (previousSecret === undefined) delete process.env.JWT_ACCESS_SECRET;
+    else process.env.JWT_ACCESS_SECRET = previousSecret;
+  }
 });
 
 test('refresh cookie is HttpOnly and SameSite; production cookies require Secure', () => {
@@ -101,6 +121,27 @@ test('cookie-backed authentication rejects untrusted or headerless requests', ()
     };
     requireTrustedOrigin(accepted, response, () => { nextCalled = true; });
     assert.equal(nextCalled, true);
+  } finally {
+    if (previousEnvironment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnvironment;
+    if (previousOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = previousOrigins;
+  }
+});
+
+test('production requires an explicit exact-origin CORS allowlist', () => {
+  const previousEnvironment = process.env.NODE_ENV;
+  const previousOrigins = process.env.ALLOWED_ORIGINS;
+  process.env.NODE_ENV = 'production';
+  delete process.env.ALLOWED_ORIGINS;
+
+  try {
+    assert.throws(() => getAllowedOrigins(), /ALLOWED_ORIGINS must be configured/);
+    process.env.ALLOWED_ORIGINS = 'https://frontend.example,https://preview.example';
+    assert.deepEqual(getAllowedOrigins(), [
+      'https://frontend.example',
+      'https://preview.example'
+    ]);
   } finally {
     if (previousEnvironment === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = previousEnvironment;
