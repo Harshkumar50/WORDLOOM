@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api",
+      "destination": "https://wordloom-beryl.vercel.app/api"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://wordloom-beryl.vercel.app/api/:path*"
+    }
+  ]
+}

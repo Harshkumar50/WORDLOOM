@@ -22,6 +22,8 @@ NODE_ENV=development
 Use `127.0.0.1` instead of localhost in local MongoDB connections and avoid localhost-based production API fallbacks in the frontend.
 In production, set `ALLOWED_ORIGINS` to the exact HTTPS frontend origins and configure `TRUST_PROXY` only when deployed behind a trusted proxy.
 
+For the independent Vercel deployment, configure `MONGODB_URI`, `JWT_ACCESS_SECRET`, `ALLOWED_ORIGINS`, and `TRUST_PROXY=1` in the backend project's Production environment. The current frontend alias is `https://wordloom-55xd.vercel.app`; use that exact origin in `ALLOWED_ORIGINS` (comma-separated for multiple origins, no trailing slash). Vercel sets `NODE_ENV=production`. The frontend project should leave `VITE_BACKEND_URL` unset or set it to `/api`, with its Vercel rewrite targeting the backend deployment. `AUTH_COOKIE_SAME_SITE=lax` is the default for this same-origin proxy setup. Do not use a localhost MongoDB URI on Vercel.
+
 3. Make sure MongoDB is running on your system
 
 4. Start the server:
@@ -40,8 +42,8 @@ Access tokens are signed with `JWT_ACCESS_SECRET`, expire after 15 minutes, and 
 ### How it works:
 1. Login/Register returns an access token and user profile; the refresh token is set as an HttpOnly cookie
 2. Use access token for API requests in `Authorization: Bearer <token>` header
-3. When the access token expires, the frontend submits the refresh cookie and rotates it
-4. Refresh sessions expire after 7 days of inactivity or 30 days absolute; reuse of a recently rotated token revokes that session
+3. When the access token expires, the frontend submits the refresh cookie and rotates it. Concurrent requests that lose the atomic rotation receive the same replacement token; a stale request gets a retry response and never receives a replacement token. The frontend serializes refreshes across tabs when browser locks are available.
+4. Refresh sessions expire after 7 days of inactivity or 30 days absolute; replay of a stale token revokes the session outside the brief concurrency grace
 5. Authentication POST requests require an allowed `Origin` and the `X-CSRF-Protection: 1` header
 
 ## API Endpoints

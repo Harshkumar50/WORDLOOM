@@ -136,25 +136,50 @@ class ApiService {
 
   private refreshSession(): Promise<AuthResponse | null> {
     if (!this.refreshPromise) {
-      this.refreshPromise = (async () => {
-        const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Protection': '1',
-          },
-          credentials: 'include',
-        });
+      const refreshWithRetry = async () => {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRF-Protection': '1',
+            },
+            credentials: 'include',
+          });
+          const data = await readJsonResponse(response);
 
-        if (!response.ok) {
-          this.clearTokens();
-          return null;
+          if (
+            response.status === 409 &&
+            data.code === 'REFRESH_TOKEN_ROTATED' &&
+            attempt < 2
+          ) {
+            const retryAfterSeconds = Number(response.headers.get('retry-after'));
+            const delay = Number.isFinite(retryAfterSeconds)
+              ? Math.max(0, Math.min(retryAfterSeconds, 2)) * 1000
+              : 1000;
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
+            continue;
+          }
+
+          if (!response.ok) {
+            this.clearTokens();
+            return null;
+          }
+
+          const session = data as AuthResponse;
+          this.saveTokens(session.accessToken);
+          return session;
         }
 
-        const data = await readJsonResponse(response) as AuthResponse;
-        this.saveTokens(data.accessToken);
-        return data;
-      })().catch((error) => {
+        this.clearTokens();
+        return null;
+      };
+
+      const refreshRequest = navigator.locks
+        ? navigator.locks.request('wordloom:refresh-session', refreshWithRetry)
+        : refreshWithRetry();
+
+      this.refreshPromise = refreshRequest.catch((error) => {
         this.clearTokens();
         throw error;
       }).finally(() => {

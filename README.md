@@ -17,7 +17,7 @@ react-md-editor/
 ### Install Dependencies
 
 ```bash
-npm run install:all
+npm run install-deps
 ```
 
 This will install dependencies for the root project, backend, and frontend.
@@ -38,7 +38,7 @@ From the root directory:
 
 - `npm run dev` - Start both frontend and backend in development mode
 - `npm run start` - Start both frontend and backend in production mode
-- `npm run install:all` - Install dependencies for all projects
+- `npm run install-deps` - Install dependencies for all projects
 - `npm run build` - Build the frontend for production
 - `npm test` - Run backend unit and HTTP authorization tests
 - `npm run backend` - Start only the backend development server
@@ -140,3 +140,22 @@ docker compose restart backend
 ### Development versus container deployment
 
 `npm run dev` remains the existing local development workflow: Vite on port 5173 and the backend on port 5000, using `backend/.env`. Docker Compose is a production-mode container setup: it builds static frontend assets, serves them with Nginx, runs the API with production dependencies, and starts an authenticated MongoDB service. It does not expose the API or database ports directly to the host.
+
+## Independent Vercel deployments
+
+The frontend and backend are separate Vercel projects. Set each project's **Root Directory** to `frontend` and `backend`, respectively. The frontend's [vercel.json](./frontend/vercel.json) rewrites both `/api` and `/api/*` to `https://wordloom-beryl.vercel.app`; the backend's [vercel.json](./backend/vercel.json) sends requests to its Express function. Keep `VITE_BACKEND_URL` unset or set it to `/api` so browser requests stay on the frontend origin. Docker uses the separate Nginx `/api/` proxy in `frontend/nginx.conf` and is unaffected by the Vercel rewrite.
+
+Configure these backend Vercel environment variables for **Production**:
+
+| Variable | Required value |
+| --- | --- |
+| `MONGODB_URI` | MongoDB connection string for the production database. Do not use localhost. |
+| `JWT_ACCESS_SECRET` | At least 32 random bytes; generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. |
+| `ALLOWED_ORIGINS` | Comma-separated, exact browser origins, with scheme and no trailing slash. The current frontend Vercel alias is `https://wordloom-55xd.vercel.app`; include its canonical HTTPS URL and add each preview origin explicitly if preview authentication is needed. |
+| `TRUST_PROXY` | `1`, because Vercel sits in front of the Express function. |
+
+Vercel sets `NODE_ENV=production`. `AUTH_COOKIE_SAME_SITE=lax` is the default and is appropriate when frontend requests use the same-origin rewrite; set it explicitly if desired. The refresh cookie is HttpOnly, Secure in production, and scoped to `/api/auth`.
+
+The backend rejects production startup without `ALLOWED_ORIGINS` and refuses localhost MongoDB fallback in production. The API's credentialed CORS middleware accepts only configured origins, and auth POST routes additionally require the matching `Origin` and `X-CSRF-Protection: 1`. Browser requests through the rewrite retain the frontend origin.
+
+To confirm a deployment, check the backend `/api/health` and `/api/ready` endpoints, then check the frontend's `/api/health`. `health` is liveness; `ready` requires a MongoDB connection. Before this PR's rewrite is deployed, the frontend `/api/health` returns 404. The current backend URL returned HTTP 500 during this PR review, so verify its Vercel function logs and required environment variables after deployment. Production environment settings are not changed by this PR.
